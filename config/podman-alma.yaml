@@ -134,7 +134,6 @@ actions:
 
       systemctl enable NetworkManager sshd chronyd qemu-guest-agent
       systemctl enable podman.socket
-      systemctl enable oci-idle-keeper.timer
 
       # Every cloned instance needs its own identity.
       truncate -s 0 /etc/machine-id
@@ -165,3 +164,12 @@ actions:
       touch /etc/fstab
       sed -i '/swap/d' /etc/fstab
       systemctl mask swap.target
+
+  # files: are dumped after post-packages, so the unit only exists here.
+  - trigger: post-files
+    action: |-
+      #!/bin/sh
+      set -e
+
+      systemctl daemon-reload || true
+      systemctl enable oci-idle-keeper.timer
