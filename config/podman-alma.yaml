@@ -1,0 +1,167 @@
+image:
+  distribution: "almalinux"
+  release: 10
+  architecture: x86_64
+
+source:
+  downloader: almalinux-http
+  url: https://repo.almalinux.org/almalinux
+  variant: boot
+  keyserver: hkp://keyserver.ubuntu.com
+  keys:
+    # AlmaLinux 10
+    - 0xDEE5C11CC2A1E572
+
+targets:
+  lxc:
+    create_message: |
+      Podman LXC Container (AlmaLinux {{ image.release }})
+      Pre-installed: Podman, podman-docker, cloud-init, oci-idle-keeper
+      Type: LXC Container
+
+      * Note: Requires "nesting=1" for rootless containers
+      * Note: Set "swap=0"
+  incus:
+    vm:
+      size: 53687091200 # 50GiB
+      filesystem: ext4
+
+files:
+  # OCI metadata service. cloud-init 22.3+ ships an Oracle datasource.
+  - path: /etc/cloud/cloud.cfg.d/99_oci.cfg
+    generator: dump
+    mode: 0644
+    content: |
+      datasource_list: [ Oracle, NoCloud, OpenStack ]
+      users:
+        - default
+      ssh_pwauth: false
+      disable_root: true
+      growpart:
+        mode: auto
+        devices: ["/"]
+      resize_rootfs: true
+
+  # Burner runs as a Podman container, not as a host binary.
+  - path: /etc/systemd/system/oci-idle-keeper.service
+    generator: dump
+    mode: 0644
+    content: |
+      [Unit]
+      Description=OCI idle keeper burst (Podman)
+      After=network-online.target podman.socket
+      Wants=network-online.target
+
+      [Service]
+      Type=simple
+      ExecStartPre=-/usr/bin/podman pull ghcr.io/chaosoffire-private/oci-idle-keeper:latest
+      ExecStart=/usr/bin/podman run --rm --name oci-idle-keeper --network=host \
+        ghcr.io/chaosoffire-private/oci-idle-keeper:latest \
+        -target-boinc 25 -target-burn 40 -interval 5s -probe-interval 15s
+      ExecStop=-/usr/bin/podman stop oci-idle-keeper
+      RuntimeMaxSec=12min
+      Restart=no
+      Nice=19
+      IOSchedulingClass=idle
+
+      [Install]
+      WantedBy=multi-user.target
+
+  - path: /etc/systemd/system/oci-idle-keeper.timer
+    generator: dump
+    mode: 0644
+    content: |
+      [Unit]
+      Description=Run oci-idle-keeper burst every 2 hours
+
+      [Timer]
+      OnBootSec=2min
+      OnUnitActiveSec=2h
+      AccuracySec=1min
+
+      [Install]
+      WantedBy=timers.target
+
+packages:
+  manager: dnf
+  update: true
+  cleanup: true
+  sets:
+    - packages:
+        - epel-release
+        - iproute
+        - iputils
+        - procps-ng
+        - sudo
+        - curl
+        - wget
+        - tar
+        - vim
+        - bash-completion
+        - findutils
+        - NetworkManager
+        - openssh-server
+        - git
+        - jq
+        - chrony
+        - iptables-services
+        - podman
+        - podman-docker
+        - qemu-guest-agent
+      action: install
+
+    - packages:
+        - kernel
+        - grub2-pc
+        - grub2-efi-x64
+        - shim-x64
+        - dracut-config-generic
+        - cloud-init
+        - cloud-utils-growpart
+        - grubby
+      action: install
+      types:
+        - vm
+
+actions:
+  # Common to LXC and VM.
+  - trigger: post-packages
+    action: |-
+      #!/bin/sh
+      set -e
+
+      ln -sf /usr/share/zoneinfo/Asia/Taipei /etc/localtime
+
+      systemctl enable NetworkManager sshd chronyd qemu-guest-agent
+      systemctl enable podman.socket
+      systemctl enable oci-idle-keeper.timer
+
+      # Every cloned instance needs its own identity.
+      truncate -s 0 /etc/machine-id
+      rm -f /var/lib/dbus/machine-id
+
+      dnf clean all
+      rm -rf /var/cache/dnf/* /var/cache/yum/* /tmp/*
+
+  # VM only: cloud-init, serial console, GRUB, no swap.
+  - trigger: post-packages
+    types:
+      - vm
+    action: |-
+      #!/bin/sh
+      set -e
+
+      systemctl enable cloud-init-local.service cloud-init.service \
+                       cloud-config.service cloud-final.service
+      systemctl enable serial-getty@ttyS0.service
+      systemctl disable firewalld 2>/dev/null || true
+
+      if [ -f /etc/default/grub ]; then
+        sed -i 's|^GRUB_CMDLINE_LINUX=.*|GRUB_CMDLINE_LINUX="console=tty0 console=ttyS0,115200 net.ifnames=0 biosdevname=0"|' /etc/default/grub
+        grub2-mkconfig -o /boot/grub2/grub.cfg 2>/dev/null || true
+      fi
+
+      # Swap is provided by the hypervisor, never inside the image.
+      touch /etc/fstab
+      sed -i '/swap/d' /etc/fstab
+      systemctl mask swap.target

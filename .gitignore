@@ -1,0 +1,4 @@
+
+# 本機 bake 用的機密（webhook / CA 私鑰）絕不進 repo
+config/*.local.yaml
+config/*.local.yml
