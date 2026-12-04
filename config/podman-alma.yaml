@@ -286,6 +286,7 @@ actions:
       systemctl mask swap.target
 
   - trigger: post-files
+    types: [vm]
     action: |-
       #!/bin/sh
       set -e
@@ -294,7 +295,7 @@ actions:
       systemctl enable cloud-init-local.service cloud-init.service cloud-config.service cloud-final.service || true
       # grub2-mkconfig fails in the chroot (no /dev); write a static config.
       KVER=$(ls /boot/vmlinuz-* 2>/dev/null | sed 's|.*/vmlinuz-||' | sort -V | tail -1)
-      ROOT_SPEC=$(awk '$2=="/" && $1 ~ /^UUID=/ {print $1; exit}' /etc/fstab)
+      ROOT_SPEC=$(awk '$2=="/" && $1 ~ /^UUID=/ {print $1; exit}' /etc/fstab 2>/dev/null || true)
       [ -n "$ROOT_SPEC" ] || ROOT_SPEC=/dev/sda2
       if [ -n "$KVER" ]; then
         {
