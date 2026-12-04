@@ -70,7 +70,7 @@ files:
       table ip nat {
         chain postrouting {
           type nat hook postrouting priority srcnat; policy accept;
-          ip saddr 10.0.1.0/24 oifname "eth0" masquerade
+          ip saddr 10.0.1.0/24 masquerade
         }
       }
 
@@ -259,8 +259,13 @@ actions:
                        cloud-config.service cloud-final.service
       systemctl enable serial-getty@ttyS0.service
       systemctl disable firewalld 2>/dev/null || true
-      sed -i 's|^GRUB_CMDLINE_LINUX=.*|GRUB_CMDLINE_LINUX="console=tty0 console=ttyS0,115200 net.ifnames=0 biosdevname=0"|' /etc/default/grub
-      grub2-mkconfig -o /boot/grub2/grub.cfg 2>/dev/null || true
+      if [ -f /etc/default/grub ]; then
+        sed -i 's|^GRUB_CMDLINE_LINUX=.*|GRUB_CMDLINE_LINUX="console=tty0 console=ttyS0,115200 net.ifnames=0 biosdevname=0"|' /etc/default/grub
+        grub2-mkconfig -o /boot/grub2/grub.cfg 2>/dev/null || true
+      fi
+      if command -v grubby >/dev/null 2>&1; then
+        grubby --update-kernel=ALL --args="console=tty0 console=ttyS0,115200 net.ifnames=0 biosdevname=0" || true
+      fi
       touch /etc/fstab
       sed -i '/swap/d' /etc/fstab
       systemctl mask swap.target
