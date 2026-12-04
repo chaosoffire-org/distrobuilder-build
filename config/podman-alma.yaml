@@ -9,56 +9,103 @@ source:
   variant: boot
   keyserver: hkp://keyserver.ubuntu.com
   keys:
-    # AlmaLinux 10
     - 0xDEE5C11CC2A1E572
 
 targets:
   lxc:
     create_message: |
-      Podman LXC Container (AlmaLinux {{ image.release }})
-      Pre-installed: Podman, podman-docker, cloud-init, oci-idle-keeper
-      Type: LXC Container
-
-      * Note: Requires "nesting=1" for rootless containers
-      * Note: Set "swap=0"
+      Podman LXC (AlmaLinux {{ image.release }})
   incus:
     vm:
-      size: 53687091200 # 50GiB
+      size: 53687091200
       filesystem: ext4
 
 files:
-  # OCI metadata service. cloud-init 22.3+ ships an Oracle datasource.
   - path: /etc/cloud/cloud.cfg.d/99_oci.cfg
     generator: dump
     mode: 0644
     content: |
-      datasource_list: [ Oracle, NoCloud, OpenStack ]
-      users:
-        - default
+      datasource_list: [ Oracle, NoCloud ]
+      disable_root: false
       ssh_pwauth: false
-      disable_root: true
       growpart:
         mode: auto
         devices: ["/"]
       resize_rootfs: true
 
-  # Burner runs as a Podman container, not as a host binary.
-  - path: /etc/systemd/system/oci-idle-keeper.service
+  - path: /etc/ssh/sshd_config.d/99-chaos.conf
     generator: dump
     mode: 0644
     content: |
+      PubkeyAuthentication yes
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitRootLogin prohibit-password
+      AuthorizedKeysFile .ssh/authorized_keys
+      TrustedUserCAKeys /etc/ssh/ssh-ca_user.key.pub
+
+  - path: /etc/ssh/ssh-ca_user.key.pub
+    generator: dump
+    mode: 0644
+    content: |
+      ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGUJL9RbW4QGLq0GZLZugbqXjTPDx49Rj3A1EOwW+lWr Chaosoffire SSH Client CA
+
+  - path: /etc/environment
+    generator: dump
+    content: |
+      DOCKER_HOST=unix:///run/podman/podman.sock
+
+  - path: /etc/sysctl.d/99-forward.conf
+    generator: dump
+    content: |
+      net.ipv4.ip_forward=1
+
+  # pub 的 NAT（priv 最終經 pub 上網）。bake 進映像，重開機自動生效。
+  - path: /etc/sysconfig/nftables.conf
+    generator: dump
+    mode: 0644
+    content: |
+      #!/usr/sbin/nft -f
+      flush ruleset
+      table ip nat {
+        chain postrouting {
+          type nat hook postrouting priority srcnat; policy accept;
+          ip saddr 10.0.1.0/24 oifname "eth0" masquerade
+        }
+      }
+
+  - path: /etc/podman/oci-idle-keeper/compose.yml
+    generator: dump
+    content: |
+      services:
+        oci-idle-keeper:
+          restart: unless-stopped
+          container_name: oci-idle-keeper
+          image: ghcr.io/chaosoffire-private/oci-idle-keeper:latest
+          network_mode: host
+          command:
+            - -target-boinc
+            - "25"
+            - -target-burn
+            - "40"
+            - -interval
+            - 5s
+            - -probe-interval
+            - 15s
+
+  - path: /etc/systemd/system/oci-idle-keeper.service
+    generator: dump
+    content: |
       [Unit]
-      Description=OCI idle keeper burst (Podman)
-      After=network-online.target podman.socket
+      Description=OCI idle keeper burst (podman-compose)
+      After=network-online.target
       Wants=network-online.target
 
       [Service]
       Type=simple
-      ExecStartPre=-/usr/bin/podman pull ghcr.io/chaosoffire-private/oci-idle-keeper:latest
-      ExecStart=/usr/bin/podman run --rm --name oci-idle-keeper --network=host \
-        ghcr.io/chaosoffire-private/oci-idle-keeper:latest \
-        -target-boinc 25 -target-burn 40 -interval 5s -probe-interval 15s
-      ExecStop=-/usr/bin/podman stop oci-idle-keeper
+      WorkingDirectory=/etc/podman/oci-idle-keeper
+      ExecStart=/usr/bin/podman-compose -f compose.yml up
+      ExecStop=/usr/bin/podman-compose -f compose.yml down
       RuntimeMaxSec=12min
       Restart=no
       Nice=19
@@ -69,7 +116,6 @@ files:
 
   - path: /etc/systemd/system/oci-idle-keeper.timer
     generator: dump
-    mode: 0644
     content: |
       [Unit]
       Description=Run oci-idle-keeper burst every 2 hours
@@ -81,6 +127,51 @@ files:
 
       [Install]
       WantedBy=timers.target
+
+  - path: /etc/podman/oci-egress-guard/compose.yml
+    generator: dump
+    content: |
+      services:
+        egress-guard:
+          restart: unless-stopped
+          container_name: oci-egress-guard
+          image: ghcr.io/chaosoffire-private/oci-egress-guard:latest
+          network_mode: host
+          privileged: true
+          env_file: .env
+          volumes:
+            - /var/lib/egress-guard:/var/lib/egress-guard
+
+  - path: /etc/systemd/system/oci-egress-guard.service
+    generator: dump
+    content: |
+      [Unit]
+      Description=Monthly egress guard (podman-compose)
+      After=network-online.target nftables.service
+      Wants=network-online.target
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      WorkingDirectory=/etc/podman/oci-egress-guard
+      ExecStart=/usr/bin/podman-compose -f compose.yml up -d
+      ExecStop=/usr/bin/podman-compose -f compose.yml down
+      ExecStopPost=-/usr/sbin/nft delete table inet egress_guard
+
+      [Install]
+      WantedBy=multi-user.target
+
+  - path: /root/.zshrc
+    generator: dump
+    mode: 0644
+    content: |
+      export ZSH="/root/.oh-my-zsh"
+      ZSH_THEME="robbyrussell"
+      plugins=(git zsh-autosuggestions zsh-syntax-highlighting)
+      source $ZSH/oh-my-zsh.sh
+      export LANG=en_US.UTF-8
+      alias ll='ls -lah --color=auto'
+      alias grep='grep --color=auto'
 
 packages:
   manager: dnf
@@ -97,79 +188,89 @@ packages:
         - wget
         - tar
         - vim
+        - git
         - bash-completion
         - findutils
         - NetworkManager
         - openssh-server
-        - git
         - jq
-        - chrony
-        - iptables-services
+        - unzip
+        - tmux
+        - htop
+        - zsh
         - podman
         - podman-docker
+        - wireguard-tools
+        - nftables
+        - chrony
         - qemu-guest-agent
       action: install
-
     - packages:
         - kernel
         - grub2-pc
         - grub2-efi-x64
         - shim-x64
         - dracut-config-generic
+        - grubby
         - cloud-init
         - cloud-utils-growpart
-        - grubby
       action: install
-      types:
-        - vm
+      types: [vm]
 
 actions:
-  # Common to LXC and VM.
+  # EPEL-only packages must be installed after epel-release exists. Putting them
+  # in the same dnf transaction fails with "No match for argument".
   - trigger: post-packages
     action: |-
       #!/bin/sh
       set -e
-
-      ln -sf /usr/share/zoneinfo/Asia/Taipei /etc/localtime
-
-      systemctl enable NetworkManager sshd chronyd qemu-guest-agent
+      dnf install -y podman-compose vnstat iftop
+      mkdir -p /usr/local/lib/docker/cli-plugins
+      curl -fsSL -o /usr/local/lib/docker/cli-plugins/docker-compose \
+        https://github.com/docker/compose/releases/latest/download/docker-compose-linux-x86_64
+      chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
       systemctl enable podman.socket
 
-      # Every cloned instance needs its own identity.
-      truncate -s 0 /etc/machine-id
-      rm -f /var/lib/dbus/machine-id
-
-      dnf clean all
-      rm -rf /var/cache/dnf/* /var/cache/yum/* /tmp/*
-
-  # VM only: cloud-init, serial console, GRUB, no swap.
   - trigger: post-packages
-    types:
-      - vm
     action: |-
       #!/bin/sh
       set -e
+      ln -sf /usr/share/zoneinfo/Asia/Taipei /etc/localtime
+      systemctl enable NetworkManager sshd chronyd qemu-guest-agent
+      systemctl enable vnstat
+      truncate -s 0 /etc/machine-id
+      rm -f /var/lib/dbus/machine-id
+      # oh-my-zsh（root）
+      if [ ! -d /root/.oh-my-zsh ]; then
+        git clone --depth 1 https://github.com/ohmyzsh/ohmyzsh.git /root/.oh-my-zsh
+      fi
+      P=/root/.oh-my-zsh/custom/plugins
+      [ -d "$P/zsh-autosuggestions" ] || git clone --depth 1 https://github.com/zsh-users/zsh-autosuggestions "$P/zsh-autosuggestions"
+      [ -d "$P/zsh-syntax-highlighting" ] || git clone --depth 1 https://github.com/zsh-users/zsh-syntax-highlighting "$P/zsh-syntax-highlighting"
+      usermod -s /bin/zsh root
+      dnf clean all
+      rm -rf /var/cache/dnf/* /tmp/*
 
+  - trigger: post-packages
+    types: [vm]
+    action: |-
+      #!/bin/sh
+      set -e
       systemctl enable cloud-init-local.service cloud-init.service \
                        cloud-config.service cloud-final.service
       systemctl enable serial-getty@ttyS0.service
       systemctl disable firewalld 2>/dev/null || true
-
-      if [ -f /etc/default/grub ]; then
-        sed -i 's|^GRUB_CMDLINE_LINUX=.*|GRUB_CMDLINE_LINUX="console=tty0 console=ttyS0,115200 net.ifnames=0 biosdevname=0"|' /etc/default/grub
-        grub2-mkconfig -o /boot/grub2/grub.cfg 2>/dev/null || true
-      fi
-
-      # Swap is provided by the hypervisor, never inside the image.
+      sed -i 's|^GRUB_CMDLINE_LINUX=.*|GRUB_CMDLINE_LINUX="console=tty0 console=ttyS0,115200 net.ifnames=0 biosdevname=0"|' /etc/default/grub
+      grub2-mkconfig -o /boot/grub2/grub.cfg 2>/dev/null || true
       touch /etc/fstab
       sed -i '/swap/d' /etc/fstab
       systemctl mask swap.target
 
-  # files: are dumped after post-packages, so the unit only exists here.
   - trigger: post-files
     action: |-
       #!/bin/sh
       set -e
-
       systemctl daemon-reload || true
+      systemctl enable nftables
       systemctl enable oci-idle-keeper.timer
+      # egress-guard 由使用者手動啟用（fail-open，預設不啟動）
