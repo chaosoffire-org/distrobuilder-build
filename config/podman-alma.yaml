@@ -302,8 +302,8 @@ actions:
           echo "set default=0"
           echo "set timeout=5"
           echo "menuentry 'AlmaLinux 10 (${KVER})' {"
-          echo "  linux /vmlinuz-${KVER} root=${ROOT_SPEC} ro console=tty0 console=ttyS0,115200 net.ifnames=0 biosdevname=0"
-          echo "  initrd /initramfs-${KVER}.img"
+          echo "  linux /boot/vmlinuz-${KVER} root=${ROOT_SPEC} ro console=tty0 console=ttyS0,115200 net.ifnames=0 biosdevname=0"
+          echo "  initrd /boot/initramfs-${KVER}.img"
           echo "}"
         } > /boot/grub2/grub.cfg
       fi
