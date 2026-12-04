@@ -196,7 +196,6 @@ packages:
         - jq
         - unzip
         - tmux
-        - htop
         - zsh
         - podman
         - podman-docker
@@ -224,7 +223,7 @@ actions:
     action: |-
       #!/bin/sh
       set -e
-      dnf install -y podman-compose vnstat iftop
+      dnf install -y podman-compose vnstat iftop htop fzf fd-find ripgrep
       mkdir -p /usr/local/lib/docker/cli-plugins
       curl -fsSL -o /usr/local/lib/docker/cli-plugins/docker-compose \
         https://github.com/docker/compose/releases/latest/download/docker-compose-linux-x86_64
