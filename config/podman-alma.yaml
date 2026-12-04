@@ -292,10 +292,27 @@ actions:
       systemctl daemon-reload || true
       systemctl enable NetworkManager sshd chronyd qemu-guest-agent || true
       systemctl enable cloud-init-local.service cloud-init.service cloud-config.service cloud-final.service || true
-      for f in /boot/loader/entries/*.conf; do
-        [ -f "$f" ] || continue
-        grep -q 'net.ifnames=0' "$f" || sed -i 's/^options /options net.ifnames=0 biosdevname=0 console=tty0 console=ttyS0,115200 /' "$f"
+      # grub2-mkconfig fails in the chroot (no /dev); write a static config.
+      KVER=$(ls /boot/vmlinuz-* 2>/dev/null | sed 's|.*/vmlinuz-||' | sort -V | tail -1)
+      ROOT_SPEC=$(awk '$2=="/" && $1 ~ /^UUID=/ {print $1; exit}' /etc/fstab)
+      [ -n "$ROOT_SPEC" ] || ROOT_SPEC=/dev/sda2
+      if [ -n "$KVER" ]; then
+        {
+          echo "set default=0"
+          echo "set timeout=5"
+          echo "menuentry 'AlmaLinux 10 (${KVER})' {"
+          echo "  linux /vmlinuz-${KVER} root=${ROOT_SPEC} ro console=tty0 console=ttyS0,115200 net.ifnames=0 biosdevname=0"
+          echo "  initrd /initramfs-${KVER}.img"
+          echo "}"
+        } > /boot/grub2/grub.cfg
+      fi
+      for ESP in /boot/efi /efi; do
+        [ -d "$ESP/EFI" ] || continue
+        mkdir -p "$ESP/EFI/almalinux" "$ESP/EFI/BOOT"
+        printf 'search --set=root --file /boot/grub2/grub.cfg\nconfigfile /boot/grub2/grub.cfg\n' > "$ESP/EFI/almalinux/grub.cfg"
+        cp "$ESP/EFI/almalinux/grub.cfg" "$ESP/EFI/BOOT/grub.cfg"
       done
+      echo "grub.cfg: $(ls -l /boot/grub2/grub.cfg 2>&1) kernel=$KVER root=$ROOT_SPEC"
       systemctl enable nftables
       systemctl enable oci-idle-keeper.timer
       # egress-guard 由使用者手動啟用（fail-open，預設不啟動）
