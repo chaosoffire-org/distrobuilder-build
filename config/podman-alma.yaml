@@ -55,6 +55,21 @@ files:
     content: |
       DOCKER_HOST=unix:///run/podman/podman.sock
 
+  - path: /etc/NetworkManager/system-connections/dhcp.nmconnection
+    generator: dump
+    mode: 0600
+    content: |
+      [connection]
+      id=dhcp
+      type=ethernet
+      autoconnect=true
+
+      [ipv4]
+      method=auto
+
+      [ipv6]
+      method=auto
+
   - path: /etc/sysctl.d/99-forward.conf
     generator: dump
     content: |
@@ -275,6 +290,12 @@ actions:
       #!/bin/sh
       set -e
       systemctl daemon-reload || true
+      systemctl enable NetworkManager sshd chronyd qemu-guest-agent || true
+      systemctl enable cloud-init-local.service cloud-init.service cloud-config.service cloud-final.service || true
+      for f in /boot/loader/entries/*.conf; do
+        [ -f "$f" ] || continue
+        grep -q 'net.ifnames=0' "$f" || sed -i 's/^options /options net.ifnames=0 biosdevname=0 console=tty0 console=ttyS0,115200 /' "$f"
+      done
       systemctl enable nftables
       systemctl enable oci-idle-keeper.timer
       # egress-guard 由使用者手動啟用（fail-open，預設不啟動）
