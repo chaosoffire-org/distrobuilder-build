@@ -152,15 +152,15 @@ files:
     mode: 0644
     content: |
       [Unit]
-      Description=Docker Compose Service (Instance: %I)
+      Description=Docker Compose Service (Instance: %i)
       After=docker.service
       Requires=docker.service
 
       [Service]
       Type=oneshot
       RemainAfterExit=yes
-      ExecStart=/usr/bin/docker compose -f /etc/docker/%I.yaml up -d
-      ExecStop=/usr/bin/docker compose -f /etc/docker/%I.yaml down
+      ExecStart=/usr/bin/docker compose -f /etc/docker/%i.yaml up -d
+      ExecStop=/usr/bin/docker compose -f /etc/docker/%i.yaml down
 
       [Install]
       WantedBy=multi-user.target

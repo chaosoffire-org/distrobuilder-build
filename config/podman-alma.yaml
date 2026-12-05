@@ -1,0 +1,158 @@
+image:
+  distribution: "almalinux"
+  release: 10
+  architecture: x86_64
+
+source:
+  downloader: almalinux-http
+  url: https://repo.almalinux.org/almalinux
+  variant: boot
+  keyserver: hkp://keyserver.ubuntu.com
+  keys:
+    - 0x2AE81E8ACED7258B
+    - 0xD36CB86CB86B3716
+    - 0xDEE5C11CC2A1E572
+
+targets:
+  lxc:
+    create_message: |
+      Podman LXC Container (AlmaLinux {{ image.release }})
+      Pre-installed: Podman, podman-compose, podman-docker
+      Type: LXC Container
+
+      * Note: Requires "nesting=1" for rootless containers
+      * Note: Set "swap=0"
+  incus:
+    vm:
+      size: 53687091200
+      filesystem: ext4
+
+files:
+  - path: /etc/dnf/dnf.conf
+    generator: dump
+    content: |
+      [main]
+      gpgcheck=1
+      installonly_limit=3
+      clean_requirements_on_remove=True
+      best=True
+      skip_if_unavailable=False
+      fastestmirror=True
+      max_parallel_downloads=10
+
+  - path: /root/.zshrc
+    generator: dump
+    mode: 0644
+    content: |
+      export ZSH="/root/.oh-my-zsh"
+      ZSH_THEME="robbyrussell"
+      plugins=(git systemd zsh-autosuggestions zsh-syntax-highlighting)
+      source $ZSH/oh-my-zsh.sh
+      export LANG=en_US.UTF-8
+      alias ll='ls -lah --color=auto'
+      alias grep='grep --color=auto'
+      alias vi='vim'
+      source <(podman completion zsh)
+
+  - path: /etc/systemd/system/podman-compose@.service
+    generator: dump
+    mode: 0644
+    content: |
+      [Unit]
+      Description=Podman Compose Service (Instance: %i)
+      After=podman.socket
+      Requires=podman.socket
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/usr/bin/podman-compose -f /etc/podman/%i.yaml up -d
+      ExecStop=/usr/bin/podman-compose -f /etc/podman/%i.yaml down
+
+      [Install]
+      WantedBy=multi-user.target
+
+packages:
+  manager: dnf
+  update: true
+  cleanup: true
+  sets:
+    - packages:
+        - epel-release
+        - iproute
+        - iputils
+        - procps-ng
+        - sudo
+        - curl
+        - wget
+        - tar
+        - vim
+        - bash-completion
+        - findutils
+        - NetworkManager
+        - openssh-server
+        - git
+        - zsh
+        - podman
+        - podman-docker
+      action: install
+    - packages:
+        - kernel
+        - grub2-pc
+        - grub2-efi-x64
+        - shim-x64
+        - dracut-config-generic
+        - grubby
+        - cloud-init
+        - cloud-utils-growpart
+        - qemu-guest-agent
+      action: install
+      types: [vm]
+
+actions:
+  # EPEL-only packages install after epel-release exists.
+  - trigger: post-packages
+    action: |-
+      #!/bin/sh
+      set -e
+      mkdir -p /etc/podman
+      dnf install -y podman-compose
+      systemctl enable podman.socket
+
+  - trigger: post-packages
+    action: |-
+      #!/bin/sh
+      set -e
+      ln -sf /usr/share/zoneinfo/Etc/GMT-8 /etc/localtime
+      systemctl enable NetworkManager sshd
+      truncate -s 0 /etc/machine-id
+      rm -f /var/lib/dbus/machine-id
+      if [ ! -d /root/.oh-my-zsh ]; then
+        git clone --depth 1 https://github.com/ohmyzsh/ohmyzsh.git /root/.oh-my-zsh
+      fi
+      P=/root/.oh-my-zsh/custom/plugins
+      [ -d "$P/zsh-autosuggestions" ] || git clone --depth 1 https://github.com/zsh-users/zsh-autosuggestions "$P/zsh-autosuggestions"
+      [ -d "$P/zsh-syntax-highlighting" ] || git clone --depth 1 https://github.com/zsh-users/zsh-syntax-highlighting "$P/zsh-syntax-highlighting"
+      usermod -s /bin/zsh root
+      dnf clean all
+      rm -rf /var/cache/dnf/* /tmp/*
+
+  - trigger: post-packages
+    types: [vm]
+    action: |-
+      #!/bin/sh
+      set -e
+      systemctl enable cloud-init-local.service cloud-init.service \
+                       cloud-config.service cloud-final.service
+      systemctl enable qemu-guest-agent
+      systemctl enable serial-getty@ttyS0.service
+      systemctl disable firewalld 2>/dev/null || true
+      if command -v grubby >/dev/null 2>&1; then
+        grubby --update-kernel=ALL --args="console=tty0 console=ttyS0,115200 net.ifnames=0 biosdevname=0" || true
+      fi
+      if [ -f /etc/default/grub ]; then
+        sed -i 's|^GRUB_CMDLINE_LINUX=.*|GRUB_CMDLINE_LINUX="console=tty0 console=ttyS0,115200 net.ifnames=0 biosdevname=0"|' /etc/default/grub
+      fi
+      touch /etc/fstab
+      sed -i '/swap/d' /etc/fstab
+      systemctl mask swap.target
